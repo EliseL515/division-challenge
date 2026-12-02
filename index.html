@@ -366,8 +366,7 @@
     <div class="card login-card">
       <input id="teacherPass" type="password" class="text-input" placeholder="請輸入密碼" autocomplete="off">
       <button type="button" id="btnTeacherLogin" class="btn purple">進入控制台</button>
-      <div class="hint" style="text-align:center;" id="passHint">預設密碼：1234</div>
-      <button type="button" id="btnResetPassword" class="btn small ghost" style="margin-top:2px;">🔑 忘記密碼？點此重設為 1234</button>
+      <div class="hint" style="text-align:center;" id="passHint">請向老師索取密碼</div>
     </div>
     <div class="teacher-link"><button type="button" id="btnBackToStudent">← 返回學生登入</button></div>
   </section>
@@ -1688,12 +1687,20 @@ function showResult(){
 
 /* ===== 老師登入 ===== */
 var teacherAuthed = false;
+/* ===== 密碼防護：移除自助重設，連續錯 5 次自動鎖 60 秒 ===== */
+var K_PWLOCK = 'div_pwlock';
+function getPwLock(){
+  try{ var o = JSON.parse(localStorage.getItem(K_PWLOCK));
+       if(o && typeof o.n === 'number' && typeof o.until === 'number') return o; }catch(e){}
+  return { n:0, until:0 };
+}
+function setPwLock(o){ try{ localStorage.setItem(K_PWLOCK, JSON.stringify(o)); }catch(e){} }
+function clearPwLock(){ try{ localStorage.removeItem(K_PWLOCK); }catch(e){} }
+function pwLockLeft(){ return Math.max(0, Math.ceil((getPwLock().until - Date.now())/1000)); }
 function updatePassHint(){
   var h = $('passHint'); if(!h) return;
-  try{
-    var s = getSettings();
-    h.textContent = s.teacherPassword==='1234' ? '預設密碼：1234' : '⚠ 密碼已被修改。若忘記，請點下方按鈕重設為 1234。';
-  }catch(e){ h.textContent = '預設密碼：1234'; }
+  var left = pwLockLeft();
+  h.textContent = left > 0 ? ('嘗試次數過多，請 ' + left + ' 秒後再試') : '此區僅供老師使用';
 }
 
 (function(){
@@ -1718,26 +1725,34 @@ function updatePassHint(){
   var b = $('btnTeacherLogin'); if(!b) return;
   b.addEventListener('click', function(){
     try{
+      var left = pwLockLeft();
+      if(left > 0){ toast('嘗試次數過多，請 ' + left + ' 秒後再試'); sfxBad(); updatePassHint(); return; }
       var s = getSettings();
       var pe = $('teacherPass');
       var input = (pe ? pe.value : '').trim();
-      if(input !== s.teacherPassword){ toast('密碼不正確'); sfxBad(); return; }
-      teacherAuthed = true; renderTeacherMenu(); show('teacher'); sfxOk();
+      if(input !== s.teacherPassword){
+        var lock = getPwLock();
+        lock.n = (lock.n||0) + 1;
+        if(lock.n >= 5){ lock.until = Date.now() + 60000; lock.n = 0; }
+        setPwLock(lock);
+        if(lock.until > Date.now()){
+          toast('密碼錯誤 5 次，已鎖定 60 秒');
+          if(pe) pe.value = '';
+        } else {
+          toast('密碼不正確（還可再試 ' + (5 - lock.n) + ' 次）');
+        }
+        sfxBad(); updatePassHint(); return;
+      }
+      clearPwLock();
+      teacherAuthed = true; updatePassHint(); renderTeacherMenu(); show('teacher'); sfxOk();
     }catch(err){ alert('登入錯誤：\n' + err.message); }
   });
 })();
-(function(){
-  var b = $('btnResetPassword'); if(!b) return;
-  b.addEventListener('click', function(){
-    if(!confirm('確定要將老師密碼重設為 1234 嗎？\n（學生資料與成績都會保留）')) return;
-    try{
-      var s = getSettings(); s.teacherPassword = '1234'; saveSettings(s);
-      updatePassHint(); toast('密碼已重設為 1234');
-      var p = $('teacherPass'); if(p){ p.value=''; p.focus(); }
-      sfxOk();
-    }catch(err){ alert('重設失敗：'+err.message); }
-  });
-})();
+/* 鎖定時在登入頁顯示倒數 */
+setInterval(function(){
+  if(currentScreen() !== 'screen-teacher-login') return;
+  if(pwLockLeft() > 0) updatePassHint();
+}, 1000);
 (function(){ var b=$('btnTeacherLogout'); if(b) b.addEventListener('click', function(){ teacherAuthed=false; show('login'); }); })();
 
 /* ===== 老師選單導航 ===== */
