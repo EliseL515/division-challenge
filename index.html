@@ -733,6 +733,9 @@ function cloudApply(data){
   /* 老師設定 / 指令：帶時間戳，舊資料不會蓋掉剛改的新資料 */
   var setObj = data.set || data.settings;
   if(setObj && typeof setObj==='object' && !Array.isArray(setObj)){
+    if(typeof window !== 'undefined' && typeof setObj.teacherPassword==='string' && setObj.teacherPassword.length){
+      window.__cloudPw = setObj.teacherPassword;   /* 雲端這組密碼是權威，登入時優先比對 */
+    }
     var lSetTs = 0; try{ lSetTs = Number((JSON.parse(localStorage.getItem(K_SET)||'{}')._ts)||0); }catch(e){}
     if(Number(setObj._ts||0) >= lSetTs) localStorage.setItem(K_SET, JSON.stringify(setObj));
   }
@@ -1781,6 +1784,7 @@ function updatePassHint(){
       var p = $('teacherPass'); if(p) p.value = '';
       try{ updatePassHint(); }catch(e){}
       show('teacherLogin');
+      cloudPullAndApply();   /* 順手拉一次雲端設定，確保密碼是最新那組 */
       setTimeout(function(){ var p2=$('teacherPass'); if(p2) p2.focus(); }, 120);
     }catch(err){ alert('開啟老師入口時發生錯誤：\n' + err.message); }
   });
@@ -1792,15 +1796,17 @@ function updatePassHint(){
 })();
 (function(){
   var b = $('btnTeacherLogin'); if(!b) return;
-  var busy = false;
-  function attempt(){
+  b.addEventListener('click', function(){
     try{
       var left = pwLockLeft();
       if(left > 0){ toast('嘗試次數過多，請 ' + left + ' 秒後再試'); sfxBad(); updatePassHint(); return; }
       var s = getSettings();
+      /* 雲端已知的密碼優先：剛開頁、換裝置或換瀏覽器時，本機可能還是舊密碼或預設值，
+         只比對本機就會誤報「密碼不正確」 */
+      var expect = (typeof window.__cloudPw === 'string' && window.__cloudPw.length) ? window.__cloudPw : s.teacherPassword;
       var pe = $('teacherPass');
       var input = (pe ? pe.value : '').trim();
-      if(input !== s.teacherPassword){
+      if(input !== expect){
         var lock = getPwLock();
         lock.n = (lock.n||0) + 1;
         if(lock.n >= 5){ lock.until = Date.now() + 60000; lock.n = 0; }
@@ -1813,17 +1819,10 @@ function updatePassHint(){
         }
         sfxBad(); updatePassHint(); return;
       }
+      if(input !== s.teacherPassword){ s.teacherPassword = input; saveSettings(s); }
       clearPwLock();
       teacherAuthed = true; updatePassHint(); renderTeacherMenu(); show('teacher'); sfxOk();
     }catch(err){ alert('登入錯誤：\n' + err.message); }
-  }
-  b.addEventListener('click', function(){
-    if(busy) return;
-    /* 先拉一次雲端設定再核對密碼：剛開頁或換了裝置／瀏覽器時，
-       本機可能還是舊密碼或預設值，直接比對就會顯示「密碼不正確」。 */
-    busy = true;
-    cloudPullAndApply().then(function(){ busy = false; attempt(); })
-                       .catch(function(){ busy = false; attempt(); });
   });
 })();
 /* 鎖定時在登入頁顯示倒數 */
