@@ -666,22 +666,45 @@ function saveWrong(a){ localStorage.setItem(K_WRONG, JSON.stringify(a)); pushMyW
 /* ===== 雲端同步（Google Apps Script Web App） ===== */
 var CLOUD_URL = 'https://script.google.com/macros/s/AKfycbxmabWGfuVuqd9uwgkEYKaI6mMg6ZE4-xbsW1NoUc6iq7G9rTJvW2RDOW-PoXgFduYRUw/exec';
 
+/* 上報：用 fetch 逐筆排隊送出。舊版「隱藏 iframe + 表單」做法在幾十台同時上報時
+   會被瀏覽器丟掉大部分請求（實測 6 筆只到 1 筆），是「成績沒同步／成績消失」的主因。
+   同名 key 只保留最新一份，避免直播心跳塞爆佇列。 */
+var __pq = {}, __pqOrder = [], __posting = false;
 function cloudPost(key, value){
   if(!CLOUD_URL) return;
-  try{
-    if(!window.__cloudFrame){
-      window.__cloudFrame = document.createElement('iframe');
-      window.__cloudFrame.name = 'hiddenCloudFrame';
-      window.__cloudFrame.style.display = 'none';
-      document.body.appendChild(window.__cloudFrame);
-    }
-    var f = document.createElement('form');
-    f.method = 'POST'; f.action = CLOUD_URL; f.target = 'hiddenCloudFrame';
-    f.style.display = 'none';
-    var i1 = document.createElement('input'); i1.name='key'; i1.value=key; f.appendChild(i1);
-    var i2 = document.createElement('input'); i2.name='data'; i2.value=JSON.stringify(value); f.appendChild(i2);
-    document.body.appendChild(f); f.submit(); f.remove();
-  }catch(e){}
+  var body;
+  try{ body = new URLSearchParams(); body.append('key', key); body.append('data', JSON.stringify(value)); }catch(e){ return; }
+  if(!__pq[key]) __pqOrder.push(key);
+  __pq[key] = body;
+  drainPostQueue();
+}
+function drainPostQueue(){
+  if(__posting) return;
+  var key;
+  while(__pqOrder.length){
+    key = __pqOrder.shift();
+    if(__pq[key]) break;
+  }
+  if(!(__pq[key])){ return; }
+  var body = __pq[key]; delete __pq[key];
+  __posting = true;
+  var tries = 0;
+  function done(){
+    __posting = false;
+    setTimeout(drainPostQueue, 100);
+  }
+  function send(){
+    tries++;
+    var p;
+    try{
+      p = fetch(CLOUD_URL, { method:'POST', mode:'no-cors', cache:'no-store', body:body });
+    }catch(e){ p = Promise.reject(e); }
+    p.then(done).catch(function(){
+      if(tries < 3){ setTimeout(send, 700); return; }
+      done();
+    });
+  }
+  send();
 }
 function cloudPull(){
   return new Promise(function(resolve){    if(!CLOUD_URL){ resolve(null); return; }
@@ -724,8 +747,13 @@ function cloudApply(data){
   var lm = getMeta();
   if(Number(cm.gen||0) > Number(lm.gen||0)) applyReset(cm.mode==='all'?'all':'scores', Number(cm.gen));
 
-  var effGen = myGen();
-  var modeNow = getMeta().mode || 'scores';
+  /* 代際（gen）一律以雲端宣告為準。若雲端沒有 meta（例如清除指令沒成功寫上雲端），
+     就不能只憑本機的 gen 把全部學生當成「清除前的舊資料」丟掉，否則老師端會完全看不到資料，
+     而學生端因為拿不到新 gen 仍正常顯示 —— 這就是「只有老師看不到成績」的原因。 */
+  var cloudGenNow = Number((cm.gen)||0);
+  if(cloudGenNow === 0 && myGen() > 0) saveMeta({gen:0, mode:'scores'});
+  var effGen = cloudGenNow;
+  var modeNow = cloudGenNow > 0 ? (cm.mode || 'scores') : 'scores';
 
   /* 聚合每位學生的獨立記錄（stu_<id>）＋舊版整份 students */
   var agg = {};
