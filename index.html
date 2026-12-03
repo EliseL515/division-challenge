@@ -1792,7 +1792,8 @@ function updatePassHint(){
 })();
 (function(){
   var b = $('btnTeacherLogin'); if(!b) return;
-  b.addEventListener('click', function(){
+  var busy = false;
+  function attempt(){
     try{
       var left = pwLockLeft();
       if(left > 0){ toast('嘗試次數過多，請 ' + left + ' 秒後再試'); sfxBad(); updatePassHint(); return; }
@@ -1815,6 +1816,14 @@ function updatePassHint(){
       clearPwLock();
       teacherAuthed = true; updatePassHint(); renderTeacherMenu(); show('teacher'); sfxOk();
     }catch(err){ alert('登入錯誤：\n' + err.message); }
+  }
+  b.addEventListener('click', function(){
+    if(busy) return;
+    /* 先拉一次雲端設定再核對密碼：剛開頁或換了裝置／瀏覽器時，
+       本機可能還是舊密碼或預設值，直接比對就會顯示「密碼不正確」。 */
+    busy = true;
+    cloudPullAndApply().then(function(){ busy = false; attempt(); })
+                       .catch(function(){ busy = false; attempt(); });
   });
 })();
 /* 鎖定時在登入頁顯示倒數 */
