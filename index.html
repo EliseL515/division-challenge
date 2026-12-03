@@ -473,7 +473,8 @@
     <div class="teacher-section" style="border-color:#7CF7C0;background:linear-gradient(160deg,#F4FFFA,#E9FFF5);">
       <h3>⚡ 即時分數 <span class="tag">每 4 秒自動更新</span></h3>
       <p>學生做題時每 10 秒自動回報，這裡會邊做邊更新。</p>
-      <div class="stat-grid" id="liveSummary" style="margin-bottom:14px;"></div>
+      <div class="stat-grid" id="liveSummary" style="margin-bottom:8px;"></div>
+      <div id="liveSyncInfo" style="text-align:right;color:var(--muted);font-size:12px;font-weight:700;margin:0 0 12px;">尚未連上雲端…</div>
       <div class="group-cols">
         <div class="group-box"><h4><span><span class="pill g1">1 組</span></span><span id="liveG1Total" class="gsum">即時 <b>0</b> 分</span></h4>
           <div class="table-wrap"><table class="data-table" id="live1Table"></table></div></div>
@@ -619,6 +620,37 @@ function getSettings(){
 }
 function saveSettings(s){ s._ts = Date.now(); localStorage.setItem(K_SET, JSON.stringify(s)); cloudPost('set', s); }
 function getStudents(){ try{ return JSON.parse(localStorage.getItem(K_STU))||{}; }catch(e){ return {}; } }
+/* 雲端同步狀態（給老師端顯示「最後同步幾點」） */
+var __syncAt = 0, __syncRows = 0;
+/* 顯示用：同一個名（同一個小朋友多次登入會有多筆 id）合併成一列，
+   每關取最高分、狀態取最新／最活躍那筆；只影響畫面，不改動原始資料 */
+function mergedStudents(){
+  var all = getStudents(), map = {}, out = [];
+  Object.keys(all).forEach(function(k){
+    var s = migrateStudent(all[k]);
+    if(!s || !s.name) return;
+    var nm = String(s.name).trim();
+    if(!map[nm]) map[nm] = { base:s, ids:[], lv:{1:0,2:0,3:0}, live:null, lastSeen:0, loginAt:0 };
+    var m = map[nm];
+    m.ids.push(s.id);
+    m.lv[1] = Math.max(m.lv[1], s.levelScores[1]||0);
+    m.lv[2] = Math.max(m.lv[2], s.levelScores[2]||0);
+    m.lv[3] = Math.max(m.lv[3], s.levelScores[3]||0);
+    if((s.lastSeen||0) > m.lastSeen) m.lastSeen = s.lastSeen||0;
+    if((s.loginAt||0) > m.loginAt) m.loginAt = s.loginAt||0;
+    if(s.live && (!m.live || (s.live.ts||0) >= (m.live.ts||0))) m.live = s.live;
+  });
+  Object.keys(map).forEach(function(nm){
+    var m = map[nm], b = m.base;
+    b.levelScores = {1:m.lv[1], 2:m.lv[2], 3:m.lv[3]};
+    b.lastSeen = m.lastSeen;
+    b.loginAt = m.loginAt;
+    b.live = m.live;
+    b._ids = m.ids;
+    out.push(b);
+  });
+  return out;
+}
 /* 本機快取 + 只推送自己那一筆雲端記錄（再也不整份覆蓋別人的資料） */
 function saveStudents(s){ localStorage.setItem(K_STU, JSON.stringify(s)); pushMyRecord(null, false); }
 function getAnswers(){ try{ return JSON.parse(localStorage.getItem(K_ANS))||[]; }catch(e){ return []; } }
@@ -652,8 +684,7 @@ function cloudPost(key, value){
   }catch(e){}
 }
 function cloudPull(){
-  return new Promise(function(resolve){
-    if(!CLOUD_URL){ resolve(null); return; }
+  return new Promise(function(resolve){    if(!CLOUD_URL){ resolve(null); return; }
     var cb = '__dcb' + Math.floor(Math.random()*1000000);
     var sc = document.createElement('script');
     var done = false;
@@ -676,7 +707,6 @@ function cloudPull(){
 }
 function cloudApply(data){
   if(!data || typeof data !== 'object') return;
-
   /* 老師設定 / 指令：帶時間戳，舊資料不會蓋掉剛改的新資料 */
   var setObj = data.set || data.settings;
   if(setObj && typeof setObj==='object' && !Array.isArray(setObj)){
@@ -747,6 +777,9 @@ function cloudApply(data){
   }
   for(var kk in wmap) wlist.push(wmap[kk]);
   localStorage.setItem(K_WRONG_ALL, JSON.stringify(wlist));
+
+  __syncAt = Date.now();
+  try{ __syncRows = mergedStudents().length; }catch(e){}
 }
 
 /* 錯題記錄正規化：兼容新的短欄位與舊格式 */
@@ -1135,8 +1168,16 @@ var selectedGroup = '';
 
     var s = getSettings();
     var startLv = s.startLevel || 1;
-    var all = getStudents(), now = Date.now(), found = null;
-    for(var k in all){ if(all[k].name===name && all[k].group===selectedGroup){ found=all[k]; break; } }
+    var all = getStudents(), now = Date.now(), found = null, sameName = null, sameNameCount = 0;
+    for(var k in all){
+      var st0 = all[k];
+      if(!st0 || String(st0.name||'').trim() !== name) continue;
+      sameNameCount++; if(!sameName) sameName = st0;
+      if(st0.group === selectedGroup) found = st0;
+    }
+    /* 同名但換了組別（或之前打錯名再改回）：沿用同一筆記錄，不再重複建檔 */
+    if(!found && sameNameCount === 1) found = sameName;
+    if(found) found.group = selectedGroup;
 
     if(found){
       found = migrateStudent(found);
@@ -1790,7 +1831,7 @@ setInterval(function(){
 
 /* ===== 老師主選單 ===== */
 function renderTeacherMenu(){
-  var all = Object.values(getStudents());
+  var all = mergedStudents();
   var now = Date.now();
   var online = all.filter(function(s){return now-(s.lastSeen||0)<120000;}).length;
   var to=$('tOnline'); if(to) to.textContent = online;
@@ -1960,7 +2001,7 @@ function renderCommandList(){
 
 /* ===== 即時戰況（學生做題中邊做邊看） ===== */
 function renderLive(){
-  var all = Object.values(getStudents()).map(function(s){ return migrateStudent(s); });
+  var all = mergedStudents();
   var now = Date.now();
   var online = all.filter(function(s){ return now-(s.lastSeen||0) < 60000; });
   var playing = all.filter(function(s){ return s.live && (now-(s.live.ts||0)) < 30000; });
@@ -1987,6 +2028,19 @@ function renderLive(){
     '<div><span>2 組即時總分</span><b style="color:#E8833A">' + gStat[2].total + ' 分</b></div>' +
     '<div><span>全班即時總分</span><b>' + sumScore + ' 分</b></div>' +
     '<div><span>已答對題數</span><b>' + sumCorrect + ' 題</b></div>';
+
+  var si = $('liveSyncInfo');
+  if(si){
+    if(!__syncAt){ si.textContent = '尚未連上雲端…'; si.style.color = 'var(--muted)'; }
+    else {
+      var dd = new Date(__syncAt);
+      var hh = ('0'+dd.getHours()).slice(-2), mi = ('0'+dd.getMinutes()).slice(-2), se = ('0'+dd.getSeconds()).slice(-2);
+      var ageS = Math.round((now - __syncAt)/1000);
+      si.textContent = '☁ 最後同步 ' + hh + ':' + mi + ':' + se + ' · 名單 ' + __syncRows + ' 人' +
+        (ageS > 20 ? '　⚠ 已 ' + ageS + ' 秒沒有更新' : '');
+      si.style.color = ageS > 20 ? '#E8833A' : 'var(--muted)';
+    }
+  }
 
   [1,2].forEach(function(g){
     var gname = g + '組';
@@ -2025,7 +2079,7 @@ function renderLive(){
 
 /* ===== 比分頁 ===== */
 function renderGroupTables(){
-  var all = Object.values(getStudents()), now = Date.now();
+  var all = mergedStudents(), now = Date.now();
   [1,2].forEach(function(g){
     var gname = g+'組';
     var list = all.filter(function(s){ return s.group===gname; })
@@ -2108,7 +2162,7 @@ function showStudentHistory(studentId){
 
 /* ===== 學生管理 ===== */
 function renderStudentTable(){
-  var all = Object.values(getStudents()), now = Date.now();
+  var all = mergedStudents(), now = Date.now();
   var tb = $('studentTable'); if(!tb) return;
   if(!all.length){ tb.innerHTML = '<tr><td class="empty">目前還沒有學生登入</td></tr>'; return; }
   all.sort(function(a,b){
@@ -2136,12 +2190,18 @@ function renderStudentTable(){
     var id = btn.dataset.delStudent;
     var all = getStudents();
     var name = all[id] ? all[id].name : '此學生';
+    /* 同名合併後的一列，刪除時要把他名下所有重複記錄一併移除 */
+    var mrg = mergedStudents().filter(function(x){ return (x._ids||[x.id]).indexOf(id) >= 0; })[0];
+    var ids = (mrg && mrg._ids && mrg._ids.length) ? mrg._ids.slice() : [id];
+    if(ids.indexOf(id) < 0) ids.push(id);
     if(!confirm('確定要刪除「'+name+'」的登入資料與所有成績嗎？')) return;
-    delete all[id];
+    ids.forEach(function(did){
+      delete all[did];
+      cloudPost('stu_'+did, {deleted:true, gen:myGen(), ts:Date.now()});   // 雲端同步移除
+    });
     localStorage.setItem(K_STU, JSON.stringify(all));
-    cloudPost('stu_'+id, {deleted:true, gen:myGen(), ts:Date.now()});   // 雲端同步移除
-    var ans = getAnswers().filter(function(a){ return a.studentId !== id; }); saveAnswers(ans);
-    if(state.student && state.student.id===id){ state.student=null; sessionStorage.removeItem(K_SES); }
+    var ans = getAnswers().filter(function(a){ return ids.indexOf(a.studentId) < 0; }); saveAnswers(ans);
+    if(state.student && ids.indexOf(state.student.id) >= 0){ state.student=null; sessionStorage.removeItem(K_SES); }
     toast('已刪除 '+name); renderStudentTable();
   });
 })();
@@ -2257,7 +2317,7 @@ function renderAttempts(){
 
 /* ===== 分析報告 ===== */
 function renderAnalysis(){
-  var all = Object.values(getStudents()).map(migrateStudent);
+  var all = mergedStudents().map(migrateStudent);
   var answers = getAnswers(), now = Date.now();
   var t=$('anaTime'); if(t) t.textContent = fmtDT(now);
 
